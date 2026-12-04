@@ -367,6 +367,53 @@ async def continue_workflow_execution(ctx, execution_id: str, payload: dict):
         )
         final_data = formatted_res['data']
 
+        # Step 3.5: Verificar Limite Mensal de Minutos do Cliente (se configurado)
+        async def check_minute_limit_logic(input_data):
+            p = input_data.get('payload_ref', {})
+            cid = p.get('client_id')
+            if not cid or str(cid) == "master":
+                return {"checked": False, "reason": "client_id_not_provided"}
+
+            res = supabase.table("client_configurations")\
+                .select("monthly_call_limit_minutes, monthly_call_consumed_minutes, call_limit_month_ref")\
+                .eq("client_id", str(cid))\
+                .execute()
+
+            if not res.data:
+                return {"checked": False, "reason": "client_not_found"}
+
+            cfg = res.data[0]
+            limit_min = cfg.get("monthly_call_limit_minutes")
+            if limit_min is None:
+                return {"checked": True, "limited": False}
+
+            current_month = get_br_now().strftime("%Y-%m")
+            month_ref = cfg.get("call_limit_month_ref")
+            consumed_min = float(cfg.get("monthly_call_consumed_minutes") or 0.0) if month_ref == current_month else 0.0
+
+            if consumed_min >= float(limit_min):
+                raise ValueError(
+                    f"Limite mensal de minutos atingido para client_id={cid} "
+                    f"({consumed_min:.2f}/{float(limit_min):.2f} min em {current_month})."
+                )
+
+            return {
+                "checked": True,
+                "limited": True,
+                "month": current_month,
+                "consumed_minutes": consumed_min,
+                "limit_minutes": float(limit_min)
+            }
+
+        await run_step_with_retry(
+            execution_id,
+            workflow_name,
+            'pre_call_check_minute_limit',
+            {"payload_ref": payload},
+            1,
+            worker_func=check_minute_limit_logic
+        )
+
         # Step 4: Criar Chamada na Retell AI (Substituindo request síncrono por httpx assíncrono)
         async def create_retell_call_logic(input_data):
             p = input_data.get('payload_ref', {})

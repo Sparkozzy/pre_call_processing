@@ -278,6 +278,7 @@ async def receive_csv_webhook(
     frequencia: float = Form(...),
     agent_id: str = Form(...),
     prompt_id: str = Form(...),
+    data_inicio: Optional[str] = Form(None),
     auth_info: dict = Depends(verify_api_key)
 ):
     """
@@ -314,6 +315,19 @@ async def receive_csv_webhook(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="O horário de início deve ser menor que o horário de fim."
         )
+
+    defer_until_dt = None
+    if data_inicio:
+        try:
+            dt = datetime.fromisoformat(data_inicio.replace('Z', '+00:00'))
+            if dt.tzinfo is None:
+                raise ValueError("Fuso horário ausente.")
+            defer_until_dt = dt.astimezone(timezone.utc)
+        except Exception:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="O campo 'data_inicio' deve estar no formato ISO 8601 com fuso horário (Ex: 2026-12-07T08:00:00-03:00)."
+            )
         
     # 2. Leitura e validação síncrona do CSV em fluxo
     try:
@@ -404,6 +418,7 @@ async def receive_csv_webhook(
             'horario_fim': horario_fim,
             'agent_id': agent_id,
             'prompt_id': prompt_id,
+            'data_inicio': data_inicio,
             'file_name': file.filename,
             'total_leads': row_count
         },
@@ -421,6 +436,10 @@ async def receive_csv_webhook(
         )
 
     # 4. Enfileira o job de ingestão no Redis passando o conteúdo de texto do CSV diretamente (em memória)
+    enqueue_kwargs = {}
+    if defer_until_dt and defer_until_dt > datetime.now(timezone.utc):
+        enqueue_kwargs['_defer_until'] = defer_until_dt
+
     await request.app.state.redis.enqueue_job(
         'ingest_csv_batch', 
         batch_uuid, 
@@ -430,7 +449,8 @@ async def receive_csv_webhook(
         agent_id, 
         prompt_id,
         horario_inicio,
-        horario_fim
+        horario_fim,
+        **enqueue_kwargs
     )
 
     return {

@@ -449,11 +449,12 @@ async def continue_workflow_execution(ctx, execution_id: str, payload: dict):
             if not agent_id and p.get("client_id") and str(p.get("client_id")) != "master":
                 supabase_async = await get_supabase_async()
                 cfg_res = await supabase_async.table("client_configurations")\
-                    .select("agent_id_ligacao_whatsapp")\
+                    .select("agent_id, agent_id_ligacao_whatsapp")\
                     .eq("client_id", str(p.get("client_id")))\
                     .execute()
                 if cfg_res.data:
-                    agent_id = cfg_res.data[0].get("agent_id_ligacao_whatsapp")
+                    cfg_row = cfg_res.data[0]
+                    agent_id = cfg_row.get("agent_id") or cfg_row.get("agent_id_ligacao_whatsapp")
 
             if not agent_id:
                 raise ValueError("agent_id obrigatório não informado no payload para override_agent_id na Retell AI.")

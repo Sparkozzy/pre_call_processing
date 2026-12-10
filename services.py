@@ -374,7 +374,8 @@ async def continue_workflow_execution(ctx, execution_id: str, payload: dict):
             if not cid or str(cid) == "master":
                 return {"checked": False, "reason": "client_id_not_provided"}
 
-            res = supabase.table("client_configurations")\
+            supabase_async = await get_supabase_async()
+            res = await supabase_async.table("client_configurations")\
                 .select("monthly_call_limit_minutes, monthly_call_consumed_minutes, call_limit_month_ref")\
                 .eq("client_id", str(cid))\
                 .execute()

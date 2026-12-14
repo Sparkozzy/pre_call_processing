@@ -1,9 +1,15 @@
-# Changelog - pre_call_processing
+ï»¿# Changelog - pre_call_processing
+
+## [2026-12-14] - Fix /health/ready get_redis_pool NameError
+- **O que mudou:**
+  - Corrigido `GET /health/ready` em `main.py` para usar `request.app.state.redis` em vez de `get_redis_pool()` (inexistente).
+- **Motivo:** `/health/ready` retornava HTTP 503 com `name 'get_redis_pool' is not defined`. 
+- **UsuÃ¡rio:** Ryan Ferrari (via Antigravity).
 
 
-## [2026-12-14] - Padronização de Health Checks (/health/live, /health/ready) e Heartbeat ARQ
+## [2026-12-14] - Padronizaï¿½ï¿½o de Health Checks (/health/live, /health/ready) e Heartbeat ARQ
 - **O que mudou:**
   - Adicionados endpoints padronizados `GET /health/live` e `GET /health/ready` na API FastAPI.
-  - Nos serviços com Worker ARQ, adicionado `cron_job` a cada 30s gravando `worker:heartbeat:<service>` no Redis (TTL 90s).
+  - Nos serviï¿½os com Worker ARQ, adicionado `cron_job` a cada 30s gravando `worker:heartbeat:<service>` no Redis (TTL 90s).
 - **Motivo:** Permitir monitoramento profundo de APIs, Redis e Workers ARQ pelo `mindflow_sentinel`.
-- **Usuário:** Ryan Ferrari (via Antigravity).
+- **Usuï¿½rio:** Ryan Ferrari (via Antigravity).

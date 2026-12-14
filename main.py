@@ -712,18 +712,49 @@ async def health_check():
 
 @app.get("/health/ready")
 async def health_ready(request: Request):
+    import asyncio
     from fastapi.responses import JSONResponse
     try:
         redis = getattr(request.app.state, "redis", None)
         if redis is None:
             return JSONResponse(status_code=503, content={"status": "not_ready", "service": "pre_call_processing", "error": "Redis pool not initialized"})
-        await redis.ping()
-        hb = await redis.get("worker:heartbeat:pre_call_processing")
+        await asyncio.wait_for(redis.ping(), timeout=2.0)
+        hb = await asyncio.wait_for(redis.get("worker:heartbeat:pre_call_processing"), timeout=2.0)
         if not hb:
             return JSONResponse(status_code=503, content={"status": "not_ready", "service": "pre_call_processing", "reason": "worker_heartbeat_missing"})
         return {"status": "ready", "service": "pre_call_processing", "worker_heartbeat": hb.decode() if isinstance(hb, bytes) else hb}
     except Exception as e:
         return JSONResponse(status_code=503, content={"status": "not_ready", "service": "pre_call_processing", "error": str(e)})
+
+
+async def _notify_sentinel(request: Request, exc: Exception) -> None:
+    try:
+        import os
+        import httpx
+        from datetime import datetime, timezone
+        sentinel_url = os.getenv("SENTINEL_URL", "https://sentinel-sentinel-api.bkpxmb.easypanel.host").rstrip("/")
+        api_key = os.getenv("SENTINEL_API_KEY", os.getenv("WEBHOOK_API_KEY", ""))
+        client_id = request.path_params.get("client_id") or request.query_params.get("client_id")
+        payload = {
+            "service": "pre_call_processing",
+            "endpoint": str(request.url.path),
+            "client_id": str(client_id) if client_id else None,
+            "error_type": type(exc).__name__,
+            "error_message": str(exc)[:500],
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+        headers = {"x-api-key": api_key} if api_key else {}
+        async with httpx.AsyncClient(timeout=2.5) as client:
+            await client.post(f"{sentinel_url}/api/v1/alerts", json=payload, headers=headers)
+    except Exception:
+        pass
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    from fastapi.responses import JSONResponse
+    await _notify_sentinel(request, exc)
+    return JSONResponse(status_code=500, content={"detail": "Internal Server Error"})
 
 # Para rodar a API:
 # uvicorn main:app --reload

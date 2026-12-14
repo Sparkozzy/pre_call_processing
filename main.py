@@ -711,10 +711,12 @@ async def health_check():
     return {"status": "ok", "service": "pre_call_processing"}
 
 @app.get("/health/ready")
-async def health_ready():
+async def health_ready(request: Request):
     from fastapi.responses import JSONResponse
     try:
-        redis = await get_redis_pool()
+        redis = getattr(request.app.state, "redis", None)
+        if redis is None:
+            return JSONResponse(status_code=503, content={"status": "not_ready", "service": "pre_call_processing", "error": "Redis pool not initialized"})
         await redis.ping()
         hb = await redis.get("worker:heartbeat:pre_call_processing")
         if not hb:

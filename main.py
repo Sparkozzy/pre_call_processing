@@ -705,6 +705,24 @@ async def debug_redis(
         "jobs_in_queue_sample": jobs_in_queue[:20]
     }
 
+@app.get("/health")
+@app.get("/health/live")
+async def health_check():
+    return {"status": "ok", "service": "pre_call_processing"}
+
+@app.get("/health/ready")
+async def health_ready():
+    from fastapi.responses import JSONResponse
+    try:
+        redis = await get_redis_pool()
+        await redis.ping()
+        hb = await redis.get("worker:heartbeat:pre_call_processing")
+        if not hb:
+            return JSONResponse(status_code=503, content={"status": "not_ready", "service": "pre_call_processing", "reason": "worker_heartbeat_missing"})
+        return {"status": "ready", "service": "pre_call_processing", "worker_heartbeat": hb.decode() if isinstance(hb, bytes) else hb}
+    except Exception as e:
+        return JSONResponse(status_code=503, content={"status": "not_ready", "service": "pre_call_processing", "error": str(e)})
+
 # Para rodar a API:
 # uvicorn main:app --reload
 

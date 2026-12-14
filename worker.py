@@ -13,6 +13,12 @@ if "@" in REDIS_URL:
     protocol_user_pass = protocol_user_pass.replace("#", "%23")
     REDIS_URL = f"{protocol_user_pass}@{host_port}"
 
+from arq import cron
+from datetime import datetime, timezone
+
+async def worker_heartbeat(ctx):
+    await ctx["redis"].setex("worker:heartbeat:pre_call_processing", 90, datetime.now(timezone.utc).isoformat())
+
 class WorkerSettings:
     """Configurações do Worker ARQ (Async Redis Queue).
     Inicie o worker no terminal rodando: 'arq worker.WorkerSettings'
@@ -23,6 +29,7 @@ class WorkerSettings:
         ingest_csv_batch,
         clean_cancelled_jobs
     ]
+    cron_jobs = [cron(worker_heartbeat, second={0, 30})]
     
     # URL de Conexão com o Redis
     redis_settings = RedisSettings.from_dsn(REDIS_URL)

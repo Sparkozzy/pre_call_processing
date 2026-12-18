@@ -399,11 +399,7 @@ async def continue_workflow_execution(ctx, execution_id: str, payload: dict):
             if limit_min is None and not paused:
                 return {"checked": True, "aborted": False, "limited": False}
 
-            current_month = get_br_now().strftime("%Y-%m")
-            month_ref = cfg.get("call_limit_month_ref")
             consumed_min = float(cfg.get("monthly_call_consumed_minutes") or 0.0)
-            if not cfg.get("current_cycle_start") and month_ref and month_ref != current_month:
-                consumed_min = 0.0
 
             if paused or (limit_min is not None and consumed_min >= float(limit_min)):
                 return {
@@ -420,7 +416,6 @@ async def continue_workflow_execution(ctx, execution_id: str, payload: dict):
                 "checked": True,
                 "aborted": False,
                 "limited": True,
-                "month": current_month,
                 "consumed_minutes": consumed_min,
                 "limit_minutes": float(limit_min)
             }

@@ -40,6 +40,63 @@ WEBHOOK_API_KEY = os.getenv("WEBHOOK_API_KEY")
 
 CLIENT_AUTH_CACHE_TTL = int(os.getenv("CLIENT_AUTH_CACHE_TTL", "600"))
 _CLIENT_TOKENS_CACHE: dict[str, tuple[dict, float]] = {}
+_QUOTA_CACHE_TTL = int(os.getenv("QUOTA_CACHE_TTL", "30"))
+_QUOTA_PAUSED_CACHE: dict[str, tuple[bool, float]] = {}
+_AGENT_CLIENT_CACHE: dict[str, tuple[Optional[str], float]] = {}
+
+
+async def resolve_client_id_by_agent(agent_id: Optional[str]) -> Optional[str]:
+    """Resolve client_id em client_configurations via agent_id_ligacao_whatsapp com cache de 60s."""
+    if not agent_id:
+        return None
+    now = time.time()
+    cached = _AGENT_CLIENT_CACHE.get(agent_id)
+    if cached and now < cached[1]:
+        return cached[0]
+    try:
+        supabase_async = await get_supabase_async()
+        res = await supabase_async.table("client_configurations")\
+            .select("client_id")\
+            .eq("agent_id_ligacao_whatsapp", agent_id)\
+            .limit(1)\
+            .execute()
+        cid = str(res.data[0]["client_id"]) if res.data else None
+        _AGENT_CLIENT_CACHE[agent_id] = (cid, now + 60.0)
+        return cid
+    except Exception as e:
+        logger.warning(f"Falha ao resolver client_id por agent_id={agent_id}: {e}")
+        return None
+
+
+async def is_client_quota_paused(client_id: Optional[str]) -> bool:
+    """Verifica calls_paused_by_quota / limite em client_configurations com cache 30s e fail-open."""
+    if not client_id or str(client_id) == "master":
+        return False
+    cid = str(client_id)
+    now = time.time()
+    cached = _QUOTA_PAUSED_CACHE.get(cid)
+    if cached and now < cached[1]:
+        return cached[0]
+    try:
+        supabase_async = await get_supabase_async()
+        res = await supabase_async.table("client_configurations")\
+            .select("calls_paused_by_quota, monthly_call_limit_minutes, monthly_call_consumed_minutes")\
+            .eq("client_id", cid)\
+            .limit(1)\
+            .execute()
+        paused = False
+        if res.data:
+            row = res.data[0]
+            limit_min = row.get("monthly_call_limit_minutes")
+            consumed_min = float(row.get("monthly_call_consumed_minutes") or 0.0)
+            paused = bool(row.get("calls_paused_by_quota")) or (
+                limit_min is not None and consumed_min >= float(limit_min)
+            )
+        _QUOTA_PAUSED_CACHE[cid] = (paused, now + _QUOTA_CACHE_TTL)
+        return paused
+    except Exception as e:
+        logger.warning(f"Falha ao verificar quota para client_id={cid} (fail-open): {e}")
+        return False
 
 async def verify_api_key(x_api_key: str = Header(alias="X-API-Key")) -> dict:
     """
@@ -180,6 +237,15 @@ async def receive_webhook(
     """
     # 0. Resolução inteligente de client_id, Prompt_id e agent_id
     effective_client_id = payload.client_id or (auth_info.get("client_id") if not auth_info.get("is_master") else None)
+    if not effective_client_id and payload.agent_id:
+        effective_client_id = await resolve_client_id_by_agent(payload.agent_id)
+
+    if effective_client_id and str(effective_client_id) != "master":
+        if await is_client_quota_paused(str(effective_client_id)):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Limite de minutagem do plano atingido para client_id={effective_client_id} (quota_exceeded)."
+            )
 
     # Se Prompt_id ou agent_id estiverem ausentes e temos um client_id
     if (not payload.Prompt_id or not payload.agent_id) and effective_client_id:
@@ -281,6 +347,7 @@ async def receive_csv_webhook(
     agent_id: str = Form(...),
     prompt_id: str = Form(...),
     data_inicio: Optional[str] = Form(None),
+    client_id: Optional[str] = Form(None),
     auth_info: dict = Depends(verify_api_key)
 ):
     """
@@ -292,6 +359,17 @@ async def receive_csv_webhook(
     5. Enfileira a ingestão em background no worker (ingest_csv_batch) e retorna 200 OK.
     """
         
+    effective_client_id = client_id or (auth_info.get("client_id") if not auth_info.get("is_master") else None)
+    if not effective_client_id and agent_id:
+        effective_client_id = await resolve_client_id_by_agent(agent_id)
+
+    if effective_client_id and str(effective_client_id) != "master":
+        if await is_client_quota_paused(str(effective_client_id)):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Limite de minutagem do plano atingido para client_id={effective_client_id} (quota_exceeded)."
+            )
+
     # 1. Validação dos Parâmetros Globais
     if frequencia < 1:
         raise HTTPException(
@@ -421,6 +499,7 @@ async def receive_csv_webhook(
             'agent_id': agent_id,
             'prompt_id': prompt_id,
             'data_inicio': data_inicio,
+            'client_id': str(effective_client_id) if effective_client_id and str(effective_client_id) != "master" else None,
             'file_name': file.filename,
             'total_leads': row_count
         },
@@ -442,6 +521,9 @@ async def receive_csv_webhook(
     if defer_until_dt and defer_until_dt > datetime.now(timezone.utc):
         enqueue_kwargs['_defer_until'] = defer_until_dt
 
+    if effective_client_id and str(effective_client_id) != "master":
+        await request.app.state.redis.set(f"batch:{batch_uuid}:client_id", str(effective_client_id))
+
     await request.app.state.redis.enqueue_job(
         'ingest_csv_batch', 
         batch_uuid, 
@@ -452,6 +534,7 @@ async def receive_csv_webhook(
         prompt_id,
         horario_inicio,
         horario_fim,
+        str(effective_client_id) if effective_client_id and str(effective_client_id) != "master" else None,
         **enqueue_kwargs
     )
 
@@ -466,12 +549,14 @@ async def receive_csv_webhook(
 async def cancel_csv_webhook(
     request: Request,
     batch_id: Optional[str] = Form(None),
+    client_id: Optional[str] = Form(None),
     auth_info: dict = Depends(verify_api_key)
 ):
     """
     Endpoint para cancelamento emergencial (Kill Switch):
     1. Se 'batch_id' for informado, cancela apenas esse lote.
-    2. Se não for informado, cancela TODOS os lotes ativos globais (Panic Button).
+    2. Se 'client_id' for informado, cancela apenas os lotes ativos daquele cliente.
+    3. Se nenhum for informado, cancela TODOS os lotes ativos globais (Panic Button).
     """
 
     supabase_async = await get_supabase_async()
@@ -498,6 +583,42 @@ async def cancel_csv_webhook(
             "status": "success",
             "message": f"Interrupção do lote {batch_id} ativada. Novos disparos foram bloqueados com sucesso.",
             "batch_id": batch_id
+        }
+    elif client_id:
+        cancelled_count = 0
+        cancelled_batches = []
+        try:
+            active_batches_response = await supabase_async.table('workflow_executions')\
+                .select('id, input_data')\
+                .eq('workflow_name', 'csv_scheduling')\
+                .in_('status', ['RUNNING', 'PENDING'])\
+                .execute()
+
+            batch_ids = [
+                b['id'] for b in (active_batches_response.data or [])
+                if str((b.get('input_data') or {}).get('client_id') or '') == str(client_id)
+            ]
+            if batch_ids:
+                await supabase_async.table('workflow_executions').update({
+                    'status': 'FAILED',
+                    'error_details': f'Lote cancelado automaticamente por limite de minutagem do cliente {client_id} (quota_exceeded).',
+                    'completed_at': get_utc_now()
+                }).in_('id', batch_ids).execute()
+
+                for b_id in batch_ids:
+                    await request.app.state.redis.set(f"batch:{b_id}:status", "cancelled")
+                    await request.app.state.redis.enqueue_job('clean_cancelled_jobs', b_id)
+                cancelled_count = len(batch_ids)
+                cancelled_batches = batch_ids
+        except Exception as e:
+            logger.error(f"Erro ao cancelar lotes do client_id={client_id}: {e}")
+
+        return {
+            "status": "success",
+            "message": f"Lotes ativos do cliente {client_id} suspensos ({cancelled_count} lotes).",
+            "client_id": str(client_id),
+            "cancelled_batches_count": cancelled_count,
+            "cancelled_batches": cancelled_batches
         }
     else:
         # Cancelamento de Todos os Lotes Ativos

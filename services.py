@@ -367,46 +367,65 @@ async def continue_workflow_execution(ctx, execution_id: str, payload: dict):
         )
         final_data = formatted_res['data']
 
-        # Step 3.5: Verificar Limite Mensal de Minutos do Cliente (se configurado)
+        # Step 3.5: Verificar Limite Mensal de Minutos / Pausa por Cota do Cliente (sem cache)
         async def check_minute_limit_logic(input_data):
             p = input_data.get('payload_ref', {})
             cid = p.get('client_id')
-            if not cid or str(cid) == "master":
-                return {"checked": False, "reason": "client_id_not_provided"}
-
             supabase_async = await get_supabase_async()
+
+            if (not cid or str(cid) == "master") and p.get('agent_id'):
+                ag_res = await supabase_async.table("client_configurations")\
+                    .select("client_id")\
+                    .eq("agent_id_ligacao_whatsapp", str(p.get('agent_id')))\
+                    .limit(1)\
+                    .execute()
+                if ag_res.data:
+                    cid = str(ag_res.data[0]["client_id"])
+
+            if not cid or str(cid) == "master":
+                return {"checked": False, "aborted": False, "reason": "client_id_not_provided"}
+
             res = await supabase_async.table("client_configurations")\
-                .select("monthly_call_limit_minutes, monthly_call_consumed_minutes, call_limit_month_ref")\
+                .select("calls_paused_by_quota, monthly_call_limit_minutes, monthly_call_consumed_minutes, call_limit_month_ref, current_cycle_start")\
                 .eq("client_id", str(cid))\
                 .execute()
 
             if not res.data:
-                return {"checked": False, "reason": "client_not_found"}
+                return {"checked": False, "aborted": False, "reason": "client_not_found"}
 
             cfg = res.data[0]
+            paused = bool(cfg.get("calls_paused_by_quota"))
             limit_min = cfg.get("monthly_call_limit_minutes")
-            if limit_min is None:
-                return {"checked": True, "limited": False}
+            if limit_min is None and not paused:
+                return {"checked": True, "aborted": False, "limited": False}
 
             current_month = get_br_now().strftime("%Y-%m")
             month_ref = cfg.get("call_limit_month_ref")
-            consumed_min = float(cfg.get("monthly_call_consumed_minutes") or 0.0) if month_ref == current_month else 0.0
+            consumed_min = float(cfg.get("monthly_call_consumed_minutes") or 0.0)
+            if not cfg.get("current_cycle_start") and month_ref and month_ref != current_month:
+                consumed_min = 0.0
 
-            if consumed_min >= float(limit_min):
-                raise ValueError(
-                    f"Limite mensal de minutos atingido para client_id={cid} "
-                    f"({consumed_min:.2f}/{float(limit_min):.2f} min em {current_month})."
-                )
+            if paused or (limit_min is not None and consumed_min >= float(limit_min)):
+                return {
+                    "checked": True,
+                    "aborted": True,
+                    "reason": "quota_exceeded",
+                    "client_id": str(cid),
+                    "calls_paused_by_quota": paused,
+                    "consumed_minutes": consumed_min,
+                    "limit_minutes": float(limit_min) if limit_min is not None else None,
+                }
 
             return {
                 "checked": True,
+                "aborted": False,
                 "limited": True,
                 "month": current_month,
                 "consumed_minutes": consumed_min,
                 "limit_minutes": float(limit_min)
             }
 
-        await run_step_with_retry(
+        limit_res = await run_step_with_retry(
             execution_id,
             workflow_name,
             'pre_call_check_minute_limit',
@@ -414,6 +433,19 @@ async def continue_workflow_execution(ctx, execution_id: str, payload: dict):
             1,
             worker_func=check_minute_limit_logic
         )
+
+        if (limit_res.get('data') or {}).get('aborted'):
+            await supabase_async.table('workflow_executions').update({
+                'status': 'SUCCESS',
+                'output_data': {
+                    "status": "aborted_quota_exceeded",
+                    "reason": "Limite de minutagem do plano atingido",
+                    "details": limit_res.get('data')
+                },
+                'completed_at': get_utc_now()
+            }).eq('id', execution_id).execute()
+            print(f"🛑 Chamada abortada por cota excedida ({execution_id}). Finalizado como SUCCESS (aborted_quota_exceeded).", flush=True)
+            return
 
         # Step 4: Criar Chamada na Retell AI (Substituindo request síncrono por httpx assíncrono)
         async def create_retell_call_logic(input_data):
@@ -551,7 +583,7 @@ async def continue_workflow_execution(ctx, execution_id: str, payload: dict):
         }).eq('id', execution_id).execute()
         print(f"Falha na continuação do workflow {execution_id}: {e}")
 
-async def ingest_csv_batch(ctx, batch_id: str, csv_content: str, contexto_global: str, frequencia: float, agent_id: str, prompt_id: str, horario_inicio: str, horario_fim: str):
+async def ingest_csv_batch(ctx, batch_id: str, csv_content: str, contexto_global: str, frequencia: float, agent_id: str, prompt_id: str, horario_inicio: str, horario_fim: str, client_id: str = None):
     """
     Worker Job:
     1. Abre o arquivo CSV de forma leve e iterativa a partir da string em memória.
@@ -688,6 +720,8 @@ async def ingest_csv_batch(ctx, batch_id: str, csv_content: str, contexto_global
                     "contexto": lead["contexto"],
                     "from_batch_id": batch_id
                 }
+                if client_id and str(client_id) != "master":
+                    lead_payload["client_id"] = str(client_id)
                 
                 # Enfileira passando _job_id customizado para permitir scan e deleção gradual
                 enqueue_tasks.append(

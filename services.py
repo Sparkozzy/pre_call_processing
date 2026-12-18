@@ -17,6 +17,22 @@ def get_utc_now():
     """Retorna o horário atual em UTC para persistência em banco de dados."""
     return datetime.now(UTC).isoformat()
 
+
+def fix_mojibake(text: str) -> str:
+    """Decodifica iterativamente strings UTF-8 corrompidas por dupla codificação Latin-1."""
+    if not isinstance(text, str) or not text:
+        return text
+    cur = text
+    for _ in range(10):
+        try:
+            candidate = cur.encode("latin-1").decode("utf-8")
+            if candidate == cur:
+                break
+            cur = candidate
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            break
+    return cur
+
 def get_br_now():
     """Retorna o horário atual em fuso Brasília para lógica interna."""
     return datetime.now(BR_TIMEZONE)
@@ -212,7 +228,7 @@ async def schedule_execution_node(ctx, execution_id: str, payload: dict):
             'continue_workflow_execution',
             execution_id,
             payload,
-            _defer_until=data_agendada
+            _defer_until=data_agendada + timedelta(seconds=random.randint(0, 15))
         )
         
         # Garante a rastreabilidade (Nó concluído)
@@ -459,7 +475,7 @@ async def continue_workflow_execution(ctx, execution_id: str, payload: dict):
             
             dynamic_vars = {
                 "customer_name": p.get("nome"),
-                "prompt": fd.get("agent_prompt"),
+                "prompt": fix_mojibake(fd.get("agent_prompt") or ""),
                 "now": get_utc_now(), # ISO UTC para Retell
                 "contexto": p.get("contexto") or f"Empresa: {p.get('empresa') or 'Não informada'}\nSegmento: {p.get('segmento') or 'Não informado'}",
                 "numero_do_lead": p.get("numero"),
@@ -724,7 +740,7 @@ async def ingest_csv_batch(ctx, batch_id: str, csv_content: str, contexto_global
                         'schedule_execution_node',
                         lead_execution_id,
                         lead_payload,
-                        _defer_until=data_agendada,
+                        _defer_until=data_agendada + timedelta(seconds=random.randint(0, 15)),
                         _job_id=f"job:{batch_id}:{lead_execution_id}"
                     )
                 )

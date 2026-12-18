@@ -459,13 +459,37 @@ async def continue_workflow_execution(ctx, execution_id: str, payload: dict):
             if not agent_id:
                 raise ValueError("agent_id obrigatório não informado no payload para override_agent_id na Retell AI.")
 
+            default_from = (
+                os.getenv("from_number")
+                or os.getenv("FROM_NUMBER")
+                or os.getenv("RETELL_FROM_NUMBER")
+                or "iatizeia"
+            )
+            fallback_from = os.getenv("fallback_from_number") or os.getenv("FALLBACK_FROM_NUMBER")
+            selected_from = p.get("from_number") or default_from
+            circuit_breaker_open = False
+
+            if not p.get("from_number") and fallback_from and selected_from != fallback_from:
+                try:
+                    import redis.asyncio as aioredis
+                    redis_url = os.getenv("REDIS_URL", "redis://localhost:6379")
+                    r_client = aioredis.from_url(redis_url, decode_responses=True)
+                    is_open = await r_client.get(f"trunk:circuit_open:{selected_from}")
+                    await r_client.aclose()
+                    if is_open:
+                        selected_from = fallback_from
+                        circuit_breaker_open = True
+                except Exception as cb_err:
+                    print(f"Aviso: falha ao checar circuit breaker no Redis: {cb_err}")
+
             retell_payload = {
-                "from_number": p.get("from_number") or os.getenv("RETELL_FROM_NUMBER", "iatizeia"),
+                "from_number": selected_from,
                 "to_number": p.get("numero"),
                 "override_agent_id": agent_id,
                 "metadata": {
                     "workflow_execution_id": execution_id,
-                    "workflow_name": workflow_name
+                    "workflow_name": workflow_name,
+                    "circuit_breaker_open": circuit_breaker_open,
                 },
                 "retell_llm_dynamic_variables": dynamic_vars
             }

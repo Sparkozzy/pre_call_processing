@@ -2,7 +2,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, status, Request, Header, UploadFile, File, Form, Depends
 from datetime import datetime, timezone
 from pydantic import BaseModel, EmailStr, field_validator
-from typing import Optional, Union
+from typing import Optional, Union, Dict, Any
 import logging
 import os
 import hmac
@@ -131,6 +131,7 @@ class WebhookPayload(BaseModel):
     segmento: Optional[str] = None
     contexto: Optional[str] = None
     from_number: Optional[str] = None
+    metadata: Optional[Dict[str, Any]] = None
 
     @field_validator('client_id', mode='before')
     @classmethod

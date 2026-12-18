@@ -482,15 +482,20 @@ async def continue_workflow_execution(ctx, execution_id: str, payload: dict):
                 except Exception as cb_err:
                     print(f"Aviso: falha ao checar circuit breaker no Redis: {cb_err}")
 
+            incoming_meta = p.get("metadata") if isinstance(p.get("metadata"), dict) else {}
+            merged_metadata = {
+                **incoming_meta,
+                "workflow_execution_id": execution_id,
+                "workflow_name": workflow_name,
+                "circuit_breaker_open": circuit_breaker_open,
+                "Prompt_id": str(p.get("Prompt_id") or incoming_meta.get("Prompt_id") or ""),
+            }
+
             retell_payload = {
                 "from_number": selected_from,
                 "to_number": p.get("numero"),
                 "override_agent_id": agent_id,
-                "metadata": {
-                    "workflow_execution_id": execution_id,
-                    "workflow_name": workflow_name,
-                    "circuit_breaker_open": circuit_breaker_open,
-                },
+                "metadata": merged_metadata,
                 "retell_llm_dynamic_variables": dynamic_vars
             }
             

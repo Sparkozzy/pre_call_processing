@@ -386,7 +386,7 @@ async def continue_workflow_execution(ctx, execution_id: str, payload: dict):
                 return {"checked": False, "aborted": False, "reason": "client_id_not_provided"}
 
             res = await supabase_async.table("client_configurations")\
-                .select("calls_paused_by_quota, monthly_call_limit_minutes, monthly_call_consumed_minutes, call_limit_month_ref, current_cycle_start")\
+                .select("calls_paused_by_quota, call_limit_minutes, call_consumed_minutes")\
                 .eq("client_id", str(cid))\
                 .execute()
 
@@ -395,11 +395,11 @@ async def continue_workflow_execution(ctx, execution_id: str, payload: dict):
 
             cfg = res.data[0]
             paused = bool(cfg.get("calls_paused_by_quota"))
-            limit_min = cfg.get("monthly_call_limit_minutes")
+            limit_min = cfg.get("call_limit_minutes")
             if limit_min is None and not paused:
                 return {"checked": True, "aborted": False, "limited": False}
 
-            consumed_min = float(cfg.get("monthly_call_consumed_minutes") or 0.0)
+            consumed_min = float(cfg.get("call_consumed_minutes") or 0.0)
 
             if paused or (limit_min is not None and consumed_min >= float(limit_min)):
                 return {

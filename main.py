@@ -80,15 +80,15 @@ async def is_client_quota_paused(client_id: Optional[str]) -> bool:
     try:
         supabase_async = await get_supabase_async()
         res = await supabase_async.table("client_configurations")\
-            .select("calls_paused_by_quota, monthly_call_limit_minutes, monthly_call_consumed_minutes")\
+            .select("calls_paused_by_quota, call_limit_minutes, call_consumed_minutes")\
             .eq("client_id", cid)\
             .limit(1)\
             .execute()
         paused = False
         if res.data:
             row = res.data[0]
-            limit_min = row.get("monthly_call_limit_minutes")
-            consumed_min = float(row.get("monthly_call_consumed_minutes") or 0.0)
+            limit_min = row.get("call_limit_minutes")
+            consumed_min = float(row.get("call_consumed_minutes") or 0.0)
             paused = bool(row.get("calls_paused_by_quota")) or (
                 limit_min is not None and consumed_min >= float(limit_min)
             )

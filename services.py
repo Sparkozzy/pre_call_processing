@@ -27,20 +27,25 @@ def fix_mojibake(text: str) -> str:
     def _clean_chunk(chunk: str) -> str:
         cur = chunk
         for _ in range(10):
-            try:
-                candidate = cur.encode("latin-1").decode("utf-8")
-                if candidate == cur:
-                    break
-                cur = candidate
-            except (UnicodeEncodeError, UnicodeDecodeError):
+            decoded = None
+            for enc in ("cp1252", "latin-1"):
+                try:
+                    candidate = cur.encode(enc).decode("utf-8")
+                    if candidate != cur:
+                        decoded = candidate
+                        break
+                except (UnicodeEncodeError, UnicodeDecodeError):
+                    continue
+            if decoded is None:
                 break
+            cur = decoded
         return cur
 
     # Primeiro tenta na string inteira; se falhar por mistura de UTF-8 limpo, limpa trecho a trecho
     whole = _clean_chunk(text)
     if whole != text:
         return whole
-    return re.sub(r"[\x80-\xff]+(?:\s+[\x80-\xff]+)*", lambda m: _clean_chunk(m.group(0)), text)
+    return re.sub(r"[^\x00-\x7f]+(?:\s+[^\x00-\x7f]+)*", lambda m: _clean_chunk(m.group(0)), text)
 
 def get_br_now():
     """Retorna o horário atual em fuso Brasília para lógica interna."""
